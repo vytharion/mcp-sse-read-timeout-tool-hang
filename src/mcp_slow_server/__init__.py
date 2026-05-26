@@ -13,6 +13,16 @@ from mcp_slow_server.heartbeat import (
     make_noop_emitter,
     run_with_heartbeat,
 )
+from mcp_slow_server.resilient_client import (
+    DEFAULT_BACKOFF_MULTIPLIER,
+    DEFAULT_INITIAL_BACKOFF_SECONDS,
+    DEFAULT_MAX_ATTEMPTS,
+    ClientReadTimeoutError,
+    RetryPolicy,
+    call_slow_echo_once,
+    call_slow_echo_resilient,
+    retry_on_read_timeout,
+)
 from mcp_slow_server.server import (
     SLOW_ECHO_HEARTBEAT_TOOL_NAME,
     build_server,
@@ -36,11 +46,16 @@ from mcp_slow_server.tracing import (
 )
 
 __all__ = [
+    "DEFAULT_BACKOFF_MULTIPLIER",
     "DEFAULT_CONNECT_TIMEOUT",
     "DEFAULT_HEARTBEAT_INTERVAL_SECONDS",
+    "DEFAULT_INITIAL_BACKOFF_SECONDS",
+    "DEFAULT_MAX_ATTEMPTS",
     "DEFAULT_SSE_READ_TIMEOUT",
     "DEFAULT_TOOL_TIMEOUT_SECONDS",
+    "ClientReadTimeoutError",
     "HeartbeatEmitter",
+    "RetryPolicy",
     "SLOW_ECHO_HEARTBEAT_TOOL_NAME",
     "STAGE_CONNECT_CLOSE",
     "STAGE_CONNECT_OPEN",
@@ -57,9 +72,12 @@ __all__ = [
     "TraceEvent",
     "build_server",
     "call_slow_echo",
+    "call_slow_echo_once",
+    "call_slow_echo_resilient",
     "list_remote_tools",
     "main",
     "make_noop_emitter",
+    "retry_on_read_timeout",
     "run_with_heartbeat",
     "slow_echo",
     "slow_echo_with_heartbeat",
