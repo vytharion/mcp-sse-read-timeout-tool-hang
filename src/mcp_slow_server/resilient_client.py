@@ -41,10 +41,25 @@ from mcp_slow_server.client import (
     SlowEchoResult,
     _extract_text,
 )
+from mcp_slow_server.heartbeat import (
+    DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+    DEFAULT_TOOL_TIMEOUT_SECONDS,
+)
+from mcp_slow_server.server import SLOW_ECHO_HEARTBEAT_TOOL_NAME
 
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_INITIAL_BACKOFF_SECONDS = 0.2
 DEFAULT_BACKOFF_MULTIPLIER = 2.0
+
+ProgressCallback = Callable[[float, float | None, str | None], Awaitable[None]]
+
+
+async def _noop_progress(
+    _progress: float,
+    _total: float | None,
+    _message: str | None,
+) -> None:
+    return
 
 T = TypeVar("T")
 
@@ -139,6 +154,94 @@ def _is_read_timeout(exc: BaseException) -> bool:
     return any(_is_read_timeout(sub) for sub in sub_exceptions)
 
 
+async def _open_session_and_call(
+    sse_url: str,
+    tool_name: str,
+    arguments: dict,
+    *,
+    connect_timeout: float,
+    sse_read_timeout: float,
+    deadline: float,
+    progress_callback: ProgressCallback | None,
+) -> SlowEchoResult:
+    """Open a fresh SSE session, call ``tool_name``, return the result.
+
+    The ``call_tool`` await is wrapped in :func:`asyncio.wait_for` with
+    ``deadline`` as a hard upper bound. When that fires, the surrounding
+    ``async with`` blocks tear down on the exception path so the SSE
+    stream closes and the server cancels the underlying tool.
+
+    Passing a ``progress_callback`` is the wire-level requirement that
+    makes the server-side ``ctx.report_progress`` heartbeat actually
+    fire. Without it the MCP layer silently drops progress notifications,
+    so the heartbeat fix would not actually refresh the SSE read clock.
+    """
+    async with sse_client(
+        sse_url,
+        timeout=connect_timeout,
+        sse_read_timeout=sse_read_timeout,
+    ) as (read_stream, write_stream):
+        async with ClientSession(read_stream, write_stream) as session:
+            await session.initialize()
+            call_result = await asyncio.wait_for(
+                session.call_tool(
+                    tool_name,
+                    arguments,
+                    progress_callback=progress_callback,
+                ),
+                timeout=deadline,
+            )
+            return SlowEchoResult(
+                text=_extract_text(call_result.content),
+                is_error=bool(call_result.isError),
+            )
+
+
+async def _call_tool_with_abort(
+    sse_url: str,
+    tool_name: str,
+    arguments: dict,
+    *,
+    attempt: int,
+    connect_timeout: float,
+    sse_read_timeout: float,
+    client_call_timeout: float | None,
+    progress_callback: ProgressCallback | None = None,
+) -> SlowEchoResult:
+    """SSE round-trip wrapped in the named-timeout abort contract.
+
+    Any classified read-timeout — direct, transport-layer, or wrapped
+    inside an ``ExceptionGroup`` — collapses into a single
+    :class:`ClientReadTimeoutError` carrying the per-attempt deadline
+    so the retry layer above can pattern-match without knowing about
+    httpx or anyio.
+    """
+    deadline = (
+        client_call_timeout
+        if client_call_timeout is not None
+        else sse_read_timeout
+    )
+    try:
+        return await _open_session_and_call(
+            sse_url,
+            tool_name,
+            arguments,
+            connect_timeout=connect_timeout,
+            sse_read_timeout=sse_read_timeout,
+            deadline=deadline,
+            progress_callback=progress_callback,
+        )
+    except BaseException as exc:
+        if _is_read_timeout(exc):
+            raise ClientReadTimeoutError(
+                tool_name=tool_name,
+                sse_url=sse_url,
+                attempt=attempt,
+                timeout_seconds=deadline,
+            ) from exc
+        raise
+
+
 async def call_slow_echo_once(
     sse_url: str,
     message: str,
@@ -149,48 +252,53 @@ async def call_slow_echo_once(
     sse_read_timeout: float = DEFAULT_SSE_READ_TIMEOUT,
     client_call_timeout: float | None = None,
 ) -> SlowEchoResult:
-    """One attempt to call ``slow_echo`` with prompt abort-on-timeout.
-
-    The ``call_tool`` await is wrapped in :func:`asyncio.wait_for` with
-    ``client_call_timeout`` (defaults to ``sse_read_timeout``) as a hard
-    upper bound. When that fires, the wrapping ``sse_client`` and
-    ``ClientSession`` context managers tear down on the exception path,
-    closing the SSE stream — that close is what the server observes as
-    a client disconnect, which in turn cancels the underlying tool.
-    """
-    deadline = (
-        client_call_timeout
-        if client_call_timeout is not None
-        else sse_read_timeout
+    """One attempt to call ``slow_echo`` with prompt abort-on-timeout."""
+    return await _call_tool_with_abort(
+        sse_url,
+        "slow_echo",
+        {"message": message, "delay_seconds": delay_seconds},
+        attempt=attempt,
+        connect_timeout=connect_timeout,
+        sse_read_timeout=sse_read_timeout,
+        client_call_timeout=client_call_timeout,
     )
-    try:
-        async with sse_client(
-            sse_url,
-            timeout=connect_timeout,
-            sse_read_timeout=sse_read_timeout,
-        ) as (read_stream, write_stream):
-            async with ClientSession(read_stream, write_stream) as session:
-                await session.initialize()
-                call_result = await asyncio.wait_for(
-                    session.call_tool(
-                        "slow_echo",
-                        {"message": message, "delay_seconds": delay_seconds},
-                    ),
-                    timeout=deadline,
-                )
-                return SlowEchoResult(
-                    text=_extract_text(call_result.content),
-                    is_error=bool(call_result.isError),
-                )
-    except BaseException as exc:
-        if _is_read_timeout(exc):
-            raise ClientReadTimeoutError(
-                tool_name="slow_echo",
-                sse_url=sse_url,
-                attempt=attempt,
-                timeout_seconds=deadline,
-            ) from exc
-        raise
+
+
+async def call_heartbeat_tool_once(
+    sse_url: str,
+    message: str,
+    delay_seconds: float,
+    *,
+    attempt: int = 1,
+    heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+    tool_timeout: float = DEFAULT_TOOL_TIMEOUT_SECONDS,
+    connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
+    sse_read_timeout: float = DEFAULT_SSE_READ_TIMEOUT,
+    client_call_timeout: float | None = None,
+) -> SlowEchoResult:
+    """One attempt to call the heartbeat-aware tool with the same abort contract.
+
+    Pairs the client-side abort/retry deadline from step 5 with the
+    server-side heartbeat + per-tool timeout from step 4. The
+    ``progress_callback`` opt-in is what wires the server's
+    ``ctx.report_progress`` notifications onto the wire so the SSE
+    read clock actually gets refreshed.
+    """
+    return await _call_tool_with_abort(
+        sse_url,
+        SLOW_ECHO_HEARTBEAT_TOOL_NAME,
+        {
+            "message": message,
+            "delay_seconds": delay_seconds,
+            "heartbeat_interval": heartbeat_interval,
+            "tool_timeout": tool_timeout,
+        },
+        attempt=attempt,
+        connect_timeout=connect_timeout,
+        sse_read_timeout=sse_read_timeout,
+        client_call_timeout=client_call_timeout,
+        progress_callback=_noop_progress,
+    )
 
 
 async def retry_on_read_timeout(
@@ -245,6 +353,44 @@ async def call_slow_echo_resilient(
             message,
             delay_seconds,
             attempt=attempt,
+            connect_timeout=connect_timeout,
+            sse_read_timeout=sse_read_timeout,
+            client_call_timeout=client_call_timeout,
+        )
+
+    return await retry_on_read_timeout(_attempt, retry_policy=retry_policy)
+
+
+async def call_heartbeat_tool_resilient(
+    sse_url: str,
+    message: str,
+    delay_seconds: float,
+    *,
+    heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+    tool_timeout: float = DEFAULT_TOOL_TIMEOUT_SECONDS,
+    connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
+    sse_read_timeout: float = DEFAULT_SSE_READ_TIMEOUT,
+    client_call_timeout: float | None = None,
+    retry_policy: RetryPolicy | None = None,
+) -> SlowEchoResult:
+    """End-to-end entry point: server heartbeat + client retry/abort.
+
+    This is the user-facing function the step-6 regression suite drives.
+    A successful call proves the whole pipeline holds together: the
+    heartbeat keeps the SSE stream alive while the tool sleeps, the
+    server-side per-tool timeout still fires on genuinely-runaway work,
+    and the client-side abort/retry still bounds the wait when the
+    wire-level read budget elapses.
+    """
+
+    async def _attempt(attempt: int) -> SlowEchoResult:
+        return await call_heartbeat_tool_once(
+            sse_url,
+            message,
+            delay_seconds,
+            attempt=attempt,
+            heartbeat_interval=heartbeat_interval,
+            tool_timeout=tool_timeout,
             connect_timeout=connect_timeout,
             sse_read_timeout=sse_read_timeout,
             client_call_timeout=client_call_timeout,
