@@ -5,7 +5,21 @@ from mcp_slow_server.client import (
     call_slow_echo,
     list_remote_tools,
 )
-from mcp_slow_server.server import build_server, main, slow_echo
+from mcp_slow_server.heartbeat import (
+    DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+    DEFAULT_TOOL_TIMEOUT_SECONDS,
+    HeartbeatEmitter,
+    ToolTimeoutError,
+    make_noop_emitter,
+    run_with_heartbeat,
+)
+from mcp_slow_server.server import (
+    SLOW_ECHO_HEARTBEAT_TOOL_NAME,
+    build_server,
+    main,
+    slow_echo,
+    slow_echo_with_heartbeat,
+)
 from mcp_slow_server.tracing import (
     STAGE_CONNECT_CLOSE,
     STAGE_CONNECT_OPEN,
@@ -23,7 +37,11 @@ from mcp_slow_server.tracing import (
 
 __all__ = [
     "DEFAULT_CONNECT_TIMEOUT",
+    "DEFAULT_HEARTBEAT_INTERVAL_SECONDS",
     "DEFAULT_SSE_READ_TIMEOUT",
+    "DEFAULT_TOOL_TIMEOUT_SECONDS",
+    "HeartbeatEmitter",
+    "SLOW_ECHO_HEARTBEAT_TOOL_NAME",
     "STAGE_CONNECT_CLOSE",
     "STAGE_CONNECT_OPEN",
     "STAGE_INITIALIZE_DONE",
@@ -35,11 +53,15 @@ __all__ = [
     "STAGE_TRANSPORT_READY",
     "SlowEchoResult",
     "SseTrace",
+    "ToolTimeoutError",
     "TraceEvent",
     "build_server",
     "call_slow_echo",
     "list_remote_tools",
     "main",
+    "make_noop_emitter",
+    "run_with_heartbeat",
     "slow_echo",
+    "slow_echo_with_heartbeat",
     "traced_call_slow_echo",
 ]
