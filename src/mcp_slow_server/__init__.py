@@ -6,14 +6,40 @@ from mcp_slow_server.client import (
     list_remote_tools,
 )
 from mcp_slow_server.server import build_server, main, slow_echo
+from mcp_slow_server.tracing import (
+    STAGE_CONNECT_CLOSE,
+    STAGE_CONNECT_OPEN,
+    STAGE_INITIALIZE_DONE,
+    STAGE_INITIALIZE_START,
+    STAGE_SESSION_CLOSE,
+    STAGE_SESSION_OPEN,
+    STAGE_TOOL_CALL_DONE,
+    STAGE_TOOL_CALL_START,
+    STAGE_TRANSPORT_READY,
+    SseTrace,
+    TraceEvent,
+    traced_call_slow_echo,
+)
 
 __all__ = [
     "DEFAULT_CONNECT_TIMEOUT",
     "DEFAULT_SSE_READ_TIMEOUT",
+    "STAGE_CONNECT_CLOSE",
+    "STAGE_CONNECT_OPEN",
+    "STAGE_INITIALIZE_DONE",
+    "STAGE_INITIALIZE_START",
+    "STAGE_SESSION_CLOSE",
+    "STAGE_SESSION_OPEN",
+    "STAGE_TOOL_CALL_DONE",
+    "STAGE_TOOL_CALL_START",
+    "STAGE_TRANSPORT_READY",
     "SlowEchoResult",
+    "SseTrace",
+    "TraceEvent",
     "build_server",
     "call_slow_echo",
     "list_remote_tools",
     "main",
     "slow_echo",
+    "traced_call_slow_echo",
 ]
